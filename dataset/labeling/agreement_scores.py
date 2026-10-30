@@ -36,3 +36,5 @@ if __name__ == "__main__":
         print("Root mean square error: ", mse**(.5))
         print("Binary Kappa score: ", kscore_binary)
         print("Mean binary error: ", be/len(labels_annotator))
+        #print("kappa_linear: ", cohen_kappa_score(human, model, labels=LABELS, weights="linear")),
+        #print("kappa_quadratic: ", cohen_kappa_score(human, model, labels=LABELS, weights="quadratic"))

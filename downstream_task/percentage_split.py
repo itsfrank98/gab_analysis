@@ -2,11 +2,11 @@ import pandas as pd
 import os
 from sklearn.model_selection import train_test_split
 
-percentages = [1, 2, 4, 8, 16, 32, 64]   #
+percentages = [1, 2, 4, 8, 16, 32, 64, 75]   # 1, 2, 4, 8, 16, 32, 64
 folds = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
 label_key = "label"     # "exact_level_found"
 id_key = "account_id"   # "id"
-setting = "r"    # ["r", "rs", "s"]
+setting = "rs"    # ["r", "rs", "s"]
 BASE_DIR = "user_classification"
 dst_dir_suffix = "" #_covelli     # the dst dir is join(BASE_DIR, f"percented_train_{setting}" + dst_dir_suffix). The suffix
 
