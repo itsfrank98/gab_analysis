@@ -1,7 +1,7 @@
 """
 In questo file creiamo i csv necessari per lanciare tgn. Al momento le interazioni gestite sono follow, authorship,
-comment, user evolution. Se vuoi considerare un altro
-tipo di interazione devi prima creare i file negli snapshot, e poi implementare qui la gestione di quell'interazione
+comment, user evolution. Se vuoi considerare un altro tipo di interazione devi prima creare i file negli snapshot,
+e poi implementare qui la gestione di quell'interazione
 
 IMPORTANTE:
 type_interaction values:
@@ -18,13 +18,14 @@ import pandas as pd
 import random
 import torch
 
-def create_mapping(dst_mapping, src, synthetic_batches_src=None):
+def create_mapping(dst_mapping, src, synthetic_batches_src=None, n_of_synthetic_batches=4):
     df_real = pd.read_csv(src)
     users = list(set(df_real["account_id"].tolist()))
     if synthetic_batches_src:
-        synthetic_batches = [pd.read_csv(os.path.join(synthetic_batches_src, f"batch_{i}_synthetic.tsv"), sep="\t") for i in [0, 1, 2]]
+        synthetic_batches = [pd.read_csv(os.path.join(synthetic_batches_src, f"batch_{i}_synthetic.tsv"), sep="\t") for i in np.arange(n_of_synthetic_batches)]
         user_batches = [b["account_id"].drop_duplicates().tolist() for b in synthetic_batches]
-        users += user_batches[0] + user_batches[1] + user_batches[2]
+        for batch in user_batches:
+            users += batch
     mapping = {users[v]: v for v in range(len(users))}
     save_to_pickle(dst_mapping, mapping)
 
@@ -118,7 +119,7 @@ if __name__ == "__main__":
     RESET_NETWORK = False
     SHUFFLE_UNTIL = None  # -3 Se settato a none non fa lo shuffling temporale (snapshot ordinati in maniera casuale)
     CREATE_SYNTHETIC_SNAPSHOTS = False  # Se vuoi creare snapshot sintetici random
-    SYNTHETIC_SNAPSHOTS_COUNT = 3  # setta questa variabile al numero di snapshot che vuoi creare, o che sono già esistenti
+    SYNTHETIC_SNAPSHOTS_COUNT = 4  # setta questa variabile al numero di snapshot che vuoi creare, o che sono già esistenti
     INITIALIZE_USERS_SNAP_0 = False
     REAL_DATASET_DIR = "dataset"
     SYNTHETIC_DATASET_DIR = "synthetic_dataset"
@@ -128,13 +129,13 @@ if __name__ == "__main__":
     # "features/bert_features/bert_features_real_posts.pkl"
     FEATURES_REAL_POSTS_SRC = os.path.join(REAL_DATASET_DIR, f"features/{EMBEDDING_TYPE}_features/real_posts.pkl")
     FEATURES_REAL_COMMENTS_SRC = os.path.join(REAL_DATASET_DIR, f"features/{EMBEDDING_TYPE}_features/real_comments.pkl")
-    FEATURES_SYNTHETIC_SRC = os.path.join(SYNTHETIC_DATASET_DIR, f"features/{EMBEDDING_TYPE}_features/covelli_synthetic.pkl")
+    FEATURES_SYNTHETIC_SRC = os.path.join(SYNTHETIC_DATASET_DIR, f"features/{EMBEDDING_TYPE}_features/covelli_synthetic_4snaps.pkl")
 
     df_names = ["comments_current_snapshot.tsv", "posts_current_snapshot.tsv"]
     processed_contents_src = ["comments_only_posting_users.csv", "posts_processed.csv"]
-    MAPPING_NAME = "mapping.pkl"  # "mapping_baseline.pkl"
+    MAPPING_NAME = "mapping_4_batches.pkl"  # "mapping_baseline.pkl"
     #SYNTHETIC_POSTS_SRC = os.path.join(SYNTHETIC_DATASET_DIR, "synthetic_posts", "synthetic_posts_10k_final.tsv")
-    SYNTHETIC_POSTS_SRC = os.path.join("for_immense", "synthetic_posts_10k_final.tsv")
+    SYNTHETIC_POSTS_SRC = "synthetic_dataset/covelli_dataset/synthetic_posts_covelli_labeled.tsv" #os.path.join("for_immense", "synthetic_posts_10k_final.tsv")
 
     SNAPSHOT_SRC = os.path.join(REAL_DATASET_DIR, "files_for_tgn", "snapshots_30_06_with_covelli_synthetic")        # "baseline"
     SYNTHETIC_SNAPSHOTS_SRC = os.path.join(SNAPSHOT_SRC, "synthetic_snapshots")
@@ -150,13 +151,14 @@ if __name__ == "__main__":
 
     if not os.path.exists(os.path.join(SNAPSHOT_SRC, MAPPING_NAME)):
         create_mapping(dst_mapping=os.path.join(SNAPSHOT_SRC, MAPPING_NAME),
-                       src=os.path.join(REAL_DATASET_DIR, "posts_processed.csv"), synthetic_batches_src=SYNTHETIC_SNAPSHOTS_SRC)
+                       src=os.path.join(REAL_DATASET_DIR, "posts_processed.csv"), synthetic_batches_src=SYNTHETIC_SNAPSHOTS_SRC,
+                       n_of_synthetic_batches=SYNTHETIC_SNAPSHOTS_COUNT)
     mapping = load_from_pickle(os.path.join(SNAPSHOT_SRC, MAPPING_NAME))
 
     if CREATE_SYNTHETIC_SNAPSHOTS:
-        a = 0
         synthetic_posts = pd.read_csv(SYNTHETIC_POSTS_SRC, sep="\t")
-        if a==0:        # shuffle posts
+        shuffle = True
+        if shuffle:        # shuffle posts
             shuffled = synthetic_posts.sample(frac=1).reset_index(drop=True)
             chunk_size = len(synthetic_posts) // SYNTHETIC_SNAPSHOTS_COUNT
             dfs = [shuffled.iloc[i * chunk_size:(i + 1) * chunk_size] for i in range(SYNTHETIC_SNAPSHOTS_COUNT)]
@@ -208,6 +210,7 @@ if __name__ == "__main__":
         df = pd.read_csv(os.path.join(SNAPSHOT_SRC, OUTPUT_GAB_DF_NAME + ".tsv"), sep="\t")
         df = df.drop(columns=[c for c in df.columns if c.__contains__("Unnamed")])
         synthetic_features = load_from_pickle(FEATURES_SYNTHETIC_SRC)
+
         first_key = list(synthetic_features.keys())[0]
         if type(synthetic_features[first_key]) != torch.Tensor:
             for el in list(synthetic_features.keys()):
@@ -237,6 +240,6 @@ if __name__ == "__main__":
         df_synth = pd.DataFrame(ld)
         final_df = pd.concat([df, df_synth]).sort_values(by=["timestamp"])
         final_df.to_csv(os.path.join(SNAPSHOT_SRC, OUTPUT_GAB_DF_NAME + f"_with_synthetic_{SYNTHETIC_SNAPSHOTS_COUNT}.tsv"), sep="\t", index=False)
-        final_df.to_csv(os.path.join("../../../../tgn/data/clean_data",
+        final_df.to_csv(os.path.join("../tgn/data/clean_data",
                                      OUTPUT_GAB_DF_NAME + f"_with_synthetic_{SYNTHETIC_SNAPSHOTS_COUNT}.tsv"),
                         sep="\t", index=False)
