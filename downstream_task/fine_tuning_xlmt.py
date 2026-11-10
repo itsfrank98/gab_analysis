@@ -6,6 +6,7 @@ from argparse import ArgumentParser
 os.environ["TOKENIZERS_PARALLELISM"] = "false"
 import numpy as np
 import pandas as pd
+import shutil
 import torch
 import torch.nn as nn
 import yaml
@@ -537,7 +538,7 @@ def cross_validate(bags_df: pd.DataFrame, tokenizer, data_collator: UserBagColla
     for fold, (train_idx, val_idx) in enumerate(skf.split(bags_df, labels), start=1):
         logger.info("Cross-validation fold %d/%d", fold, n_folds)
         fold_output_dir = os.path.join(OUTPUT_DIR, "cross_validation", f"fold_{fold}")
-        fold_model_dir = os.path.join(OUTPUT_DIR, "models", f"fold_{fold}")
+        fold_model_dir = os.path.join(OUTPUT_DIR, "models", f"fold_{fold}")     #   #TODO DA RIMETTERE COME STAVA
         os.makedirs(fold_model_dir, exist_ok=True)
         logger.info(f"FOLD OUTPUT DIR {fold_output_dir}")
         if os.path.exists(os.path.join(fold_output_dir, "train_ids.tsv")) and os.path.exists(os.path.join(fold_output_dir, "test_ids.tsv")):
@@ -579,14 +580,19 @@ def cross_validate(bags_df: pd.DataFrame, tokenizer, data_collator: UserBagColla
 
         class_weights = _balanced_class_weights(train_df[ACCOUNT_LABEL_COLUMN].to_numpy())
 
-        if model_exists(fold_model_dir):
-            logger.info("Fold %d model exists, loading it instead of training", fold)
+        prefix = "checkpoint-"
+        matches = [name for name in os.listdir(fold_model_dir) if name.startswith(prefix) and
+                   os.path.isdir(os.path.join(fold_model_dir, name))]
+        logger.info(matches)
+        if matches:
+            ckp_value = max([int(m.split("-")[1]) for m in matches])
+            logger.info(f"LOADING MODEL FROM CHECKPOINT {ckp_value}")
+            model_path = os.path.join(fold_model_dir, f"checkpoint-{ckp_value}")
             trainer = load_trainer(
-                fold_model_dir,
-                data_collator,
-                training_args=_training_args(fold_model_dir),
+                data_collator=data_collator,
+                model_path=model_path,
                 train_dataset=train_dataset,
-                eval_dataset=val_dataset,
+                eval_dataset=val_dataset
             )
         else:
             logger.info("Training fold %d model from scratch", fold)
@@ -601,6 +607,13 @@ def cross_validate(bags_df: pd.DataFrame, tokenizer, data_collator: UserBagColla
                 compute_metrics=compute_metrics,
             )
             trainer.train()
+
+            # DELETE PREVIOUS CHECKPOINTS SINCE THEY ARE USELESS
+            matches = [name for name in os.listdir(fold_model_dir) if name.startswith(prefix) and
+                       os.path.isdir(os.path.join(fold_model_dir, name))]
+            indexes = sorted([int(m.split("-")[1]) for m in matches])
+            for index in indexes[:-1]:
+                shutil.rmtree(os.path.join(fold_model_dir, f"checkpoint-{index}"))
 
         # trainer.predict is a collective call under DDP - must run on all ranks. It's used instead of trainer.evaluate()
         # because it also returns raw logits/labels, needed below to build a per-fold classification report (evaluate()
@@ -797,9 +810,18 @@ def main() -> None:
             logger.info(f"\nLENGTH OF CREATED TEST DATASET: {len(test_df)}")
         test_dataset = to_bag_dataset(test_df, tokenizer)
 
-        if model_exists(OUTPUT_DIR):
-            logger.info("Model exists, I am loading it")
-            trainer = load_trainer(OUTPUT_DIR, data_collator)
+        prefix = "checkpoint-"
+        matches = [name for name in os.listdir(OUTPUT_DIR) if name.startswith(prefix) and
+                   os.path.isdir(os.path.join(OUTPUT_DIR, name))]
+        logger.info(matches)
+        if matches:
+            ckp_value = max([int(m.split("-")[1]) for m in matches])
+            logger.info(f"LOADING MODEL FROM CHECKPOINT {ckp_value}")
+            model_path = os.path.join(OUTPUT_DIR, f"checkpoint-{ckp_value}")
+            trainer = load_trainer(
+                data_collator=data_collator,
+                model_path=model_path,
+            )
         else:
             logger.info("Model doesn't exist, I am training it")
             train_dataset = to_bag_dataset(train_df, tokenizer)

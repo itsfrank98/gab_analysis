@@ -95,8 +95,7 @@ def label_by_network(edges, posts_df):
         lt[node]["second_level"] -= lt[node]["first_level"]
 
     # Step 2: for each user, calculate its label with this formula:
-    # l(u) = 1/N * sum_{p \in posts_u} ((l_p**2)/5)
-    # where N is the number of posts from that user
+    # l(u) = sum_{p \in posts_u} ((l_p*w_{l_p}) / sum(w_{l_p}))
 
     levels_df = posts_df.groupby("account_id")["exact_level_found"].agg(list).reset_index().set_index("account_id")
 
