@@ -144,8 +144,8 @@ def label_by_network(edges, posts_df):
     print("\nDistribution before considering the relations")
     a = list(labels_dict.values())
     a = [int(round(e["zero_level"])) for e in a]
-    for v in [0,1,2,3,4,5]:
-        print(a.count(v)/len(a)*100)
+    for v in [0, 1, 2, 3, 4, 5]:
+        print(a.count(v) / len(a) * 100)
 
     print("Distribution after considering the relations")
     a = list(final_labels_dict.values())
@@ -159,38 +159,32 @@ def label_by_network(edges, posts_df):
 
 if __name__ == "__main__":
     real_posts = "real_posts_capped_64.tsv"
-    synthetic_posts = "synthetic_posts.tsv"
+    synthetic_posts = "synthetic_dataset/covelli_dataset/synthetic_posts.tsv"   #"synthetic_posts.tsv"
     binary_label_name = "binary_label"
     post_separator = "  "
-    synthetic_social_network = "dataset/synthetic_social_networkx4.edg"
+    synthetic_social_network = "synthetic_dataset/covelli_dataset/synthetic_social_network.edg"     #"dataset/synthetic_social_networkx4.edg"
     real_social_network = "dataset/real_social_network.edg"
 
     real_or_synthetic = "synthetic"
     labeling_procedure = "by_network"
 
-    # REAL DATASET
-    real_posts_df = load_df(real_posts)
-    real_edges = read_edg_file(real_social_network, type_ids="str")
-
-    # SYNTHETIC DATASET
-    synthetic_posts_df = load_df(synthetic_posts)
-    synthetic_edges = read_edg_file(synthetic_social_network, type_ids="str")
-
     if real_or_synthetic == "real":
-        edges = real_edges
-        posts = real_posts_df
+        edges = read_edg_file(real_social_network, type_ids="str")
+        posts = load_df(real_posts)
     else:
-        edges = synthetic_edges
-        posts = synthetic_posts_df
+        edges = read_edg_file(synthetic_social_network, type_ids="str")
+        posts = load_df(synthetic_posts)
+
     if labeling_procedure == "by_network":
         labeled = label_by_network(edges=edges, posts_df=posts)
     elif labeling_procedure == "by_max":
-        labeled = label_users(real_posts_df, binary_label_name, post_separator=post_separator, concatenate_posts=None)
+        labeled = label_users(posts, binary_label_name, post_separator=post_separator, concatenate_posts=None)
 
-    labeled = labeled.rename(columns={"exact_level_found": "label"})
-    labeled["label"] = labeled["label"].replace(6, 5)
+    labeled = labeled.rename(columns={"exact_level_found": "computed_label"})
+    labeled["computed_label"] = labeled["computed_label"].replace(6, 5)
     #labeled.to_csv(f"dataset/labeling/{labeling_procedure}/{real_or_synthetic}_users.tsv", sep="\t", index=False)
-    print(labeled["label"].value_counts()*100/len(labeled))
+    labeled.to_csv(f"synthetic_dataset/covelli_dataset/syntehtic_users_bynet.tsv", sep="\t", index=False)
+    print(labeled["computed_label"].value_counts()*100/len(labeled))
 
     '''
     # SYNTHETIC DATASET

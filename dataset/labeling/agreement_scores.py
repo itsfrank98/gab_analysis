@@ -3,8 +3,8 @@ from sklearn.metrics import cohen_kappa_score
 from os.path import join
 
 if __name__ == "__main__":
-    column = "call_for_action"
-    df_paths = ["labeled_synthetic_gab_posts_human_evaluation.tsv"]
+    column = "label"
+    df_paths = ["labeled_sampled_synthetic_dataset_new_version.tsv"]
     if column == "label":
         labels = [0, 1, 2, 3, 4, 5]
     elif column == "call_for_action":
@@ -15,7 +15,7 @@ if __name__ == "__main__":
 
         df = pd.read_csv(df_path, sep="\t")
         df = df.dropna(subset=f"llm_{column}")
-        labels_annotator = df[f"human_{column}"].tolist()
+        labels_annotator = df[f"frank_{column}"].tolist()
         labels_llm = df[f"llm_{column}"].tolist()
         kscore = cohen_kappa_score(labels_llm, labels_annotator, labels=labels)
         print("Cohen's kappa score: ", kscore)
@@ -36,5 +36,5 @@ if __name__ == "__main__":
         print("Root mean square error: ", mse**(.5))
         print("Binary Kappa score: ", kscore_binary)
         print("Mean binary error: ", be/len(labels_annotator))
-        #print("kappa_linear: ", cohen_kappa_score(human, model, labels=LABELS, weights="linear")),
-        #print("kappa_quadratic: ", cohen_kappa_score(human, model, labels=LABELS, weights="quadratic"))
+        print("kappa_linear: ", cohen_kappa_score(labels_llm, labels_annotator, labels=labels, weights="linear")),
+        print("kappa_quadratic: ", cohen_kappa_score(labels_llm, labels_annotator, labels=labels, weights="quadratic"))

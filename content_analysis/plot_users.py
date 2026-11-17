@@ -51,6 +51,14 @@ def manage_labeled(unit, features, df):
         key = "id"
     elif unit == "users":
         key = "user_id"
+    if "binary_label" not in df.columns:
+        if "exact_level_found" in df.columns:
+            label_key = "exact_level_found"
+        elif "label" in df.columns:
+            label_key = "label"
+        else:
+            raise ValueError("The dataframe must contain either 'exact_level_found' or 'label' columns")
+        df["binary_label"] = (df[label_key]>=3).astype(int)
     safe = df[df["binary_label"] == 0][key].tolist()
     risky = df[df["binary_label"] == 1][key].tolist()
     safe = set(safe) & set(list(features.keys()))
@@ -74,12 +82,11 @@ def main(synthetic_feats_path, real_feats_path, method, real_df_path, synthetic_
         synthetic_matrix = synthetic_feats
 
     if labeled_synthetic_posts_path and labeled_real_posts_path:
-        labeled_synthetic_posts = pd.read_csv(labeled_synthetic_posts_path)
-        labeled_real_posts = pd.read_csv(labeled_real_posts_path)
+        labeled_synthetic_posts = pd.read_csv(labeled_synthetic_posts_path, sep="\t" if labeled_synthetic_posts_path.endswith(".tsv") else ",")
+        labeled_real_posts = pd.read_csv(labeled_real_posts_path, sep="\t" if labeled_real_posts_path.endswith(".tsv") else ",")
         safe_synthetic_matrix, risky_synthetic_matrix = manage_labeled(unit=unit, features=synthetic_feats,
                                                                        df=labeled_synthetic_posts)
-        safe_real_matrix, risky_real_matrix = manage_labeled(unit=unit, features=real_feats,
-                                                                       df=labeled_real_posts)
+        safe_real_matrix, risky_real_matrix = manage_labeled(unit=unit, features=real_feats, df=labeled_real_posts)
         matrix = np.vstack((safe_real_matrix, risky_real_matrix))
 
     else:
@@ -134,10 +141,10 @@ def main(synthetic_feats_path, real_feats_path, method, real_df_path, synthetic_
             else:
                 plt.scatter(reduced_synthetic[:, 0], reduced_synthetic[:, 1], color='red', alpha=.1, s=10, label='synthetic')
         else:
-            plt.scatter(reduced_real[:, 0], reduced_real[:, 1], facecolors='none', edgecolors='blue', s=10, label='real',
-                        alpha=.1)
             plt.scatter(reduced_synthetic[:, 0], reduced_synthetic[:, 1], facecolors='none', edgecolors='red',
                         s=10, label='synthetic', alpha=.1)
+            plt.scatter(reduced_real[:, 0], reduced_real[:, 1], facecolors='none', edgecolors='blue', s=10, label='real',
+                        alpha=.1)
 
         plt.legend()
         plt.xlabel(f'{method}1')
@@ -173,15 +180,15 @@ def main(synthetic_feats_path, real_feats_path, method, real_df_path, synthetic_
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--real_feats_path", type=str, default="tgn_embeddings/train_embeddings.pkl")   #"../dataset/features/bert_features/bert_features_real_posts.pkl"
-    parser.add_argument("--synthetic_feats_path", type=str, default="tgn_embeddings/inference_embeddings_1000.pkl")     #"../synthetic_dataset/features/bert_features/bert_features_synthetic_moody_posts_10k.pkl"
-    parser.add_argument("--synthetic_df_path", type=str, default="merged_id.csv")
+    parser.add_argument("--real_feats_path", type=str, default="../dataset/features/sonar_features/real_posts.pkl")   #"../dataset/features/bert_features/bert_features_real_posts.pkl"
+    parser.add_argument("--synthetic_feats_path", type=str, default="../synthetic_dataset/features/sonar_features/covelli_synthetic.pkl")     #"../synthetic_dataset/features/bert_features/bert_features_synthetic_moody_posts_10k.pkl"
+    parser.add_argument("--synthetic_df_path", type=str, default="../synthetic_dataset/synthetic_posts_covelli_labeled.tsv")
     parser.add_argument("--real_df_path", type=str, default="../dataset/gab_posts_labeled_qwen.csv")
     parser.add_argument("--method", type=str, default="pca")
-    parser.add_argument("--unit", type=str, default="TGN embeddings")
+    parser.add_argument("--unit", type=str, default="posts")
     parser.add_argument("--dimensions", type=int, default=2)
-    parser.add_argument("--embedding_type", type=str, default="sonar")
-    parser.add_argument("--labeled_real_posts_path", type=str, default=None)    # ../dataset/gab_posts_labeled_qwen.csv
+    parser.add_argument("--embedding_type", type=str, default="bert")
+    parser.add_argument("--labeled_real_posts_path", type=str, default=None)    # ../../dataset/gab_posts_labeled_qwen.csv
     parser.add_argument("--labeled_synthetic_posts_path", type=str, default=None) #../synthetic_dataset/synthetic_posts/synthetic_posts_labeled.csv
     parser.add_argument("--random_sampling", action="store_true", default=False, help="Set it to true if you want to randomly sample from the real dataset")
     parser.add_argument("--plot_safe", type=bool, default=False)
