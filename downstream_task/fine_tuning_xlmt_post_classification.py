@@ -4,6 +4,7 @@ import shutil
 import yaml
 import numpy as np
 import pandas as pd
+import torch
 from argparse import ArgumentParser
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, Side
@@ -197,7 +198,13 @@ def build_model(model_name, num_labels, mismatched_sizes=False) -> PreTrainedMod
 
 
 def model_exists(path: str) -> bool:
-    return os.path.isfile(os.path.join(path, "config.json"))
+    weight_files = (
+        "model.safetensors", "pytorch_model.bin",
+        "model.safetensors.index.json", "pytorch_model.bin.index.json",
+    )
+    return os.path.isfile(os.path.join(path, "config.json")) and any(
+        os.path.isfile(os.path.join(path, filename)) for filename in weight_files
+    )
 
 
 def load_trainer(model_path: str, tokenizer, data_collator, output_dir) -> Trainer:
@@ -305,8 +312,6 @@ def run_kfold_cv(df: pd.DataFrame, tokenizer, data_collator, n_folds, train_on, 
 
         print(train_df.columns)
         print(test_df.columns)
-        model = build_model(model_name, num_labels, mismatched_sizes=mismatched_sizes)
-
         training_args = TrainingArguments(
             output_dir=f"{model_dir}",
             eval_strategy="epoch",
@@ -328,9 +333,15 @@ def run_kfold_cv(df: pd.DataFrame, tokenizer, data_collator, n_folds, train_on, 
         logger.info(f"MODEL DIR: {model_dir}")
         prefix = "checkpoint-"
         matches = [name for name in os.listdir(model_dir) if name.startswith(prefix) and
+                   name[len(prefix):].isdigit() and
                    os.path.isdir(os.path.join(model_dir, name))]
         logger.info(matches)
-        if matches:
+        if model_exists(model_dir):
+            trainer = load_trainer(
+                output_dir=model_dir, tokenizer=tokenizer,
+                data_collator=data_collator, model_path=model_dir,
+            )
+        elif matches:
             ckp_value = max([int(m.split("-")[1]) for m in matches])
             logger.info(f"LOADED THE MODEL FROM CHECKPOINT {ckp_value}")
             model_path = os.path.join(model_dir, f"checkpoint-{ckp_value}")
@@ -338,6 +349,7 @@ def run_kfold_cv(df: pd.DataFrame, tokenizer, data_collator, n_folds, train_on, 
             print(f"Trainer classes: {trainer.model.config.num_labels}")
         else:
             logger.info("TRAINING MODEL FROM SCRATCH")
+            model = build_model(model_name, num_labels, mismatched_sizes=mismatched_sizes)
             trainer = Trainer(
                 model=model,
                 args=training_args,
@@ -350,12 +362,25 @@ def run_kfold_cv(df: pd.DataFrame, tokenizer, data_collator, n_folds, train_on, 
             if not mismatched_sizes:
                 trainer.train()
 
+            # Persist the model held after training (the best checkpoint when
+            # load_best_model_at_end=True), before deleting any checkpoints.
+            trainer.save_model(model_dir)
+            tokenizer.save_pretrained(model_dir)
+            logger.info("Saved completed fold model to %s", model_dir)
+
+            if not mismatched_sizes:
                 #DELETE PREVIOUS CHECKPOINTS SINCE THEY ARE USELESS
                 matches = [name for name in os.listdir(model_dir) if name.startswith(prefix) and
+                           name[len(prefix):].isdigit() and
                            os.path.isdir(os.path.join(model_dir, name))]
                 indexes = sorted([int(m.split("-")[1]) for m in matches])
                 for index in indexes[:-1]:
                     shutil.rmtree(os.path.join(model_dir, f"checkpoint-{index}"))
+
+        for partition, posts in (("train", train_df), ("test", test_df)):
+            save_post_embeddings(trainer, tokenizer, posts, os.path.join(dst_dir, f"{partition}_embeddings.npz"),
+                text_column, max_length,
+            )
 
         predictions = trainer.predict(test_dataset)
         preds = np.argmax(predictions.predictions, axis=-1)
@@ -460,9 +485,61 @@ def train(train_df: pd.DataFrame, tokenizer, data_collator, text_column, label_c
     return trainer
 
 
+def save_post_embeddings(trainer, tokenizer, posts, output_path, text_column,
+                         max_length, batch_size=32):
+    """Save final-layer mean-pooled vectors and aligned IDs in a NumPy archive.
+
+    Padding is excluded from pooling; special tokens are included. Row i in
+    embeddings corresponds to row i in id and account_id. No labels are needed.
+    """
+    required = ["id", "account_id", text_column]
+    missing = set(required) - set(posts.columns)
+    if missing:
+        raise ValueError(f"Missing embedding input columns: {sorted(missing)}")
+    if batch_size < 1:
+        raise ValueError("batch_size must be positive")
+    posts = posts.dropna(subset=[text_column]).reset_index(drop=True)
+    if posts[["id", "account_id"]].isna().any().any():
+        raise ValueError("Embedding post IDs and account IDs must not be missing")
+
+    model = trainer.model
+    was_training = model.training
+    vectors = []
+    model.eval()
+    try:
+        with torch.inference_mode():
+            for start in range(0, len(posts), batch_size):
+                batch = tokenizer(
+                    posts[text_column].iloc[start:start + batch_size].tolist(),
+                    padding=True, truncation=True, max_length=max_length,
+                    return_tensors="pt",
+                )
+                batch = {key: value.to(model.device) for key, value in batch.items()}
+                hidden = model.base_model(**batch, return_dict=True).last_hidden_state
+                mask = batch["attention_mask"].unsqueeze(-1).to(dtype=torch.float32)
+                pooled = (hidden.float() * mask).sum(dim=1) / mask.sum(dim=1).clamp(min=1)
+                vectors.append(pooled.cpu().numpy())
+    finally:
+        model.train(was_training)
+
+    embeddings = (np.concatenate(vectors, axis=0) if vectors else
+                  np.empty((0, model.config.hidden_size), dtype=np.float32))
+    os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
+    np.savez_compressed(
+        output_path,
+        embeddings=embeddings,
+        id=posts["id"].astype(str).to_numpy(dtype=str),
+        account_id=posts["account_id"].astype(str).to_numpy(dtype=str),
+    )
+    logger.info("Saved %d post embeddings to %s", len(posts), output_path)
+
+
 def predict_and_annotate(trainer: Trainer, tokenizer, predict_path: str, output_path: str, text_column, label_column, max_length) -> None:
     predict_df = pd.read_csv(predict_path, sep="\t")
     predict_df = predict_df.dropna(subset=[text_column]).reset_index(drop=True)
+
+    save_post_embeddings(trainer, tokenizer, predict_df, os.path.splitext(output_path)[0] + "_embeddings.npz",
+        text_column, max_length)
 
     predict_dataset = to_dataset(predict_df, tokenizer, text_column=text_column, label_column=label_column, max_length=max_length)
     predictions = trainer.predict(predict_dataset)
