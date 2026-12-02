@@ -279,7 +279,7 @@ class UserAttentionPoolingClassifier(nn.Module):
         logits = self.classifier(user_embeds)
         loss = None
         if labels is not None:
-            weight = None if self.training else self.class_weights
+            weight = self.class_weights #None if self.training else self.class_weights
             loss = nn.functional.cross_entropy(logits, labels, weight=weight)
         return {"loss": loss, "logits": logits}
 
@@ -606,6 +606,11 @@ def cross_validate(bags_df: pd.DataFrame, tokenizer, data_collator: UserBagColla
                 data_collator=data_collator,
                 compute_metrics=compute_metrics,
             )
+            logger.info(
+                "ACTUAL TRAINING DATA: %d users; label counts: %s",
+                len(trainer.train_dataset),
+                train_df[ACCOUNT_LABEL_COLUMN].value_counts().sort_index().to_dict(),
+            )
             trainer.train()
 
             # DELETE PREVIOUS CHECKPOINTS SINCE THEY ARE USELESS
@@ -657,9 +662,9 @@ def cross_validate(bags_df: pd.DataFrame, tokenizer, data_collator: UserBagColla
             if not os.path.exists(val_embeddings_dst):
                 test_ids, test_embeddings = extract_user_embeddings(trainer.model, test_df, tokenizer, data_collator)
                 save_user_embeddings(test_ids, test_embeddings, val_embeddings_dst)
-            if not os.path.exists(model_dst):
+            """if not os.path.exists(model_dst):
                 torch.save(trainer.model.state_dict(), model_dst)
-                tokenizer.save_pretrained(fold_output_dir)
+                tokenizer.save_pretrained(fold_output_dir)"""
 
     summary = _average_fold_metrics(fold_metrics)
     logger.info("Cross-validation summary over %d folds: %s", n_folds, summary)

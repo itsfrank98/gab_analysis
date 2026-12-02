@@ -27,6 +27,50 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 SEED = 42
+VALIDATION_SIZE = 0.2  # Fraction of training posts reserved for validation.
+
+
+def split_training_validation(train_df, label_column, validation_size=VALIDATION_SIZE):
+    """Stratify posts, preserving every observed label in both partitions.
+
+    Class proportions are approximated subject to at least one post per label
+    in each partition. Users may appear in both. The test fold is not involved.
+    """
+    if not 0 < validation_size < 1:
+        raise ValueError("validation_size must be between 0 and 1")
+    labels = train_df[label_column]
+    counts = labels.value_counts(sort=False)
+    if counts.empty or counts.lt(2).any():
+        raise ValueError(
+            "Every post label needs at least two training posts to appear in "
+            f"both partitions. Label counts: {counts.to_dict()}"
+        )
+    n_validation = int(np.ceil(len(train_df) * validation_size))
+    if min(n_validation, len(train_df) - n_validation) < len(counts):
+        raise ValueError("Training and validation sizes must each fit all post labels; "
+                         "adjust VALIDATION_SIZE or add more training posts")
+
+    # Constrained proportional allocation also protects rare labels that ordinary
+    # stratified rounding can otherwise omit from the smaller partition.
+    targets = counts.to_numpy() * n_validation / len(train_df)
+    upper = counts.to_numpy() - 1
+    allocation = np.clip(np.floor(targets).astype(int), 1, upper)
+    while allocation.sum() < n_validation:
+        deficits = np.where(allocation < upper, targets - allocation, -np.inf)
+        allocation[np.argmax(deficits)] += 1
+    while allocation.sum() > n_validation:
+        excess = np.where(allocation > 1, allocation - targets, -np.inf)
+        allocation[np.argmax(excess)] -= 1
+
+    rng = np.random.default_rng(SEED)
+    fit_indices, validation_indices = [], []
+    for label, amount in zip(counts.index, allocation):
+        indices = rng.permutation(np.flatnonzero(labels.to_numpy() == label))
+        validation_indices.extend(indices[:amount])
+        fit_indices.extend(indices[amount:])
+    rng.shuffle(fit_indices)
+    rng.shuffle(validation_indices)
+    return train_df.iloc[fit_indices].copy(), train_df.iloc[validation_indices].copy()
 
 
 def load_data(path: str, text_column, label_column, post_id_column, user_id_column) -> pd.DataFrame:
@@ -93,7 +137,6 @@ def _average_fold_metrics(fold_metrics: list) -> dict:
 
 def _average_classification_reports(fold_reports: list) -> dict:
     """Averages sklearn classification_report(output_dict=True) dicts across folds.
-
     Every fold's report must cover the same set of row keys (pass
     labels=np.arange(NUM_LABELS) to classification_report so folds where a class has
     zero support still get a row - otherwise per-class rows would go missing/misaligned
@@ -225,7 +268,7 @@ def load_trainer(model_path: str, tokenizer, data_collator, output_dir) -> Train
 
 
 def run_kfold_cv(df: pd.DataFrame, tokenizer, data_collator, n_folds, train_on, output_dir, text_column,
-                 label_column, max_length, model_name, num_labels, synthetic_posts_path=None, mismatched_sizes=False) -> None:
+                 label_column, max_length, model_name, num_labels, mismatched_sizes=False) -> None:
     """
     :param mismatched_sizes: If True, it means no training has to be done. This parameter is useful only when we use the model
     with 0% real data and 0% synthetic data
@@ -238,8 +281,6 @@ def run_kfold_cv(df: pd.DataFrame, tokenizer, data_collator, n_folds, train_on, 
     maes = []
     rmses = []
 
-    if train_on == "rs":
-        synthetic_posts = pd.read_csv(synthetic_posts_path, sep="\t")
 
     for fold, (train_idx, val_idx) in enumerate(skf.split(df, y=df[label_column]), start=1):
         logger.info(f"CURRENT FOLD: {fold}")
@@ -253,7 +294,7 @@ def run_kfold_cv(df: pd.DataFrame, tokenizer, data_collator, n_folds, train_on, 
         train_df_name = os.path.join(dst_dir, "train.tsv")
         test_df_name = os.path.join(dst_dir, "test.tsv")
         logger.info("TRAIN DF NAME {}".format(train_df_name))
-        logger.info("VAL DF NAME {}".format(train_df_name))
+        logger.info("TEST DF NAME {}".format(test_df_name))
         if train_on in ["r", "rs"]:
             if os.path.exists(train_df_name) and os.path.exists(test_df_name):
                 train_df = pd.read_csv(train_df_name, sep="\t")
@@ -274,11 +315,11 @@ def run_kfold_cv(df: pd.DataFrame, tokenizer, data_collator, n_folds, train_on, 
         ####################
         # Check on datasets
         from numbers import Integral
-        for name, df in [("train", train_df), ("test", test_df)]:
+        for name, checked_df in [("train", train_df), ("test", test_df)]:
             print(f"\n=== {name} ===", flush=True)
-            print("Columns:", df.columns.tolist(), flush=True)
+            print("Columns:", checked_df.columns.tolist(), flush=True)
 
-            labels = df[label_column]
+            labels = checked_df[label_column]
 
             print("Label dtype:", labels.dtype, flush=True)
             print("Label types:",
@@ -301,14 +342,19 @@ def run_kfold_cv(df: pd.DataFrame, tokenizer, data_collator, n_folds, train_on, 
             for position in bad.to_numpy().nonzero()[0][:20]:
                 value = labels.iloc[position]
                 print(
-                    f"position={position}, index={df.index[position]!r}, "
+                    f"position={position}, index={checked_df.index[position]!r}, "
                     f"type={type(value).__name__}, value={value!r}",
                     flush=True,
                 )
         ####################
 
-        train_dataset = to_dataset(train_df, tokenizer, text_column=text_column, label_column=label_column, max_length=max_length)
-        test_dataset = to_dataset(test_df, tokenizer, text_column=text_column, label_column=label_column, max_length=max_length)
+        fit_df, validation_df = split_training_validation(train_df, label_column)
+        fit_df.to_csv(os.path.join(dst_dir, "fit.tsv"), sep="\t", index=False)
+        validation_df.to_csv(os.path.join(dst_dir, "validation.tsv"), sep="\t", index=False)
+        logger.info("Fold %d: %d fitting posts, %d validation posts, %d test posts",
+                    fold, len(fit_df), len(validation_df), len(test_df))
+        train_dataset = to_dataset(fit_df, tokenizer, text_column=text_column, label_column=label_column, max_length=max_length)
+        validation_dataset = to_dataset(validation_df, tokenizer, text_column=text_column, label_column=label_column, max_length=max_length)
 
         print(train_df.columns)
         print(test_df.columns)
@@ -354,7 +400,7 @@ def run_kfold_cv(df: pd.DataFrame, tokenizer, data_collator, n_folds, train_on, 
                 model=model,
                 args=training_args,
                 train_dataset=train_dataset,
-                eval_dataset=test_dataset,
+                eval_dataset=validation_dataset,
                 data_collator=data_collator,
                 processing_class=tokenizer,
                 compute_metrics=compute_metrics,
@@ -382,6 +428,8 @@ def run_kfold_cv(df: pd.DataFrame, tokenizer, data_collator, n_folds, train_on, 
                 text_column, max_length,
             )
 
+        test_dataset = to_dataset(test_df, tokenizer, text_column=text_column,
+                                  label_column=label_column, max_length=max_length)
         predictions = trainer.predict(test_dataset)
         preds = np.argmax(predictions.predictions, axis=-1)
         labels = predictions.label_ids
@@ -592,7 +640,7 @@ def predict_and_annotate(trainer: Trainer, tokenizer, predict_path: str, output_
 
 
 def main(model_name, data_poth, cross_validate, output_dir, predict_data_path, predict_output_path, text_column,
-         label_column, max_length, n_folds, train_on, synthetic_posts_path, num_labels, mismatched_sizes) -> None:
+         label_column, max_length, n_folds, train_on, num_labels, mismatched_sizes) -> None:
     tokenizer = AutoTokenizer.from_pretrained(model_name)
     data_collator = DataCollatorWithPadding(tokenizer=tokenizer)
     train_df = load_data(data_poth, text_column=text_column, label_column=label_column, post_id_column="id", user_id_column="account_id")
@@ -600,7 +648,7 @@ def main(model_name, data_poth, cross_validate, output_dir, predict_data_path, p
     if cross_validate:
         run_kfold_cv(train_df, tokenizer, data_collator, n_folds=n_folds, train_on=train_on, output_dir=output_dir,
                      text_column=text_column, label_column=label_column, max_length=max_length, model_name=model_name,
-                     num_labels=num_labels, synthetic_posts_path=synthetic_posts_path, mismatched_sizes=mismatched_sizes)
+                     num_labels=num_labels, mismatched_sizes=mismatched_sizes)
     else:
         if model_exists(output_dir):
             print("LOADED THE MODEL")
@@ -627,7 +675,6 @@ if __name__ == "__main__":
 
     model_name = config["MODEL_NAME"]
     data_path = config["DATA_PATH"]
-    synthetic_posts_path = config["SYNTHETIC_POSTS_PATH"]
     text_column = config["TEXT_COLUMN"]
     label_column = config["LABEL_COLUMN"]
     prediction = config["PREDICTION_COLUMN"]
@@ -646,7 +693,7 @@ if __name__ == "__main__":
     if perc == "00":
         mismatched_sizes = True
     logger.info(f"Mismatched sizes: {mismatched_sizes}")
-    main(model_name=model_name, data_poth=data_path, synthetic_posts_path=synthetic_posts_path, output_dir=output_dir,
-         text_column=text_column, label_column=label_column, max_length=max_length, num_labels=num_labels,
-         cross_validate=cross_validate, predict_data_path=prdatapath, predict_output_path=proutput_path, n_folds=n_folds,
-         train_on=train_on, mismatched_sizes=mismatched_sizes)
+    main(model_name=model_name, data_poth=data_path, output_dir=output_dir, text_column=text_column,
+         label_column=label_column, max_length=max_length, num_labels=num_labels, cross_validate=cross_validate,
+         predict_data_path=prdatapath, predict_output_path=proutput_path, n_folds=n_folds, train_on=train_on,
+         mismatched_sizes=mismatched_sizes)

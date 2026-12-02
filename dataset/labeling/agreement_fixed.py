@@ -15,7 +15,7 @@ from sklearn.metrics import (
 
 LABELS = list(range(6))
 RISK_THRESHOLD = 3  # 0, 1, 2 = non-risky; 3, 4, 5 = risky
-human_label_name = "human_label"
+human_label_name = "virginie_label"
 llm_label_name = "llm_label"
 
 def load_labels(path) -> tuple[np.ndarray, np.ndarray]:
@@ -85,7 +85,7 @@ def evaluate(human: np.ndarray, model: np.ndarray) -> dict[str, float | int]:
 
 def main() -> None:
     data_dir = "agreement_evaluation"
-    df_name = "labeled_real_gab_posts_human_evaluation.tsv"
+    df_name = "labeled_sampled_synthetic_dataset_new_version.tsv"  # "labeled_real_gab_posts_human_evaluation.tsv"
     path = os.path.join(data_dir, df_name)
 
     rows = {}
